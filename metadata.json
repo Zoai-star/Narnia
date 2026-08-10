@@ -1,0 +1,6 @@
+{
+  "name": "Narnia",
+  "description": "Smart wardrobe manager with online link and photo uploads, interactive mannequin combinations, 3-month unused clothes alerts, outfit decision assistant, and AI style persona analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
