@@ -74,3 +74,22 @@ export interface UnusedItemAdvice {
   stylingTip: string;
   actionRecommendation: 'keep_style' | 'alter_tailor' | 'donate_archive';
 }
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  email: string;
+  username: string;
+  avatarColor: string;
+  avatarIcon?: string;
+  bio?: string;
+  joinedAt: string;
+}
+
+export interface AuthResponse {
+  success: boolean;
+  user?: UserProfile;
+  token?: string;
+  message?: string;
+  error?: string;
+}

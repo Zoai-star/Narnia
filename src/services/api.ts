@@ -1,4 +1,66 @@
-import { WardrobeItem, OutfitCombination, StylePersona, MannequinState } from '../types';
+import { WardrobeItem, OutfitCombination, StylePersona, MannequinState, UserProfile, AuthResponse } from '../types';
+
+export async function registerUser(data: {
+  name: string;
+  email: string;
+  username?: string;
+  password: string;
+  avatarColor?: string;
+  bio?: string;
+}): Promise<AuthResponse> {
+  const res = await fetch('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Failed to register account');
+  }
+  return json;
+}
+
+export async function loginUser(data: {
+  emailOrUsername: string;
+  password: string;
+}): Promise<AuthResponse> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Invalid credentials');
+  }
+  return json;
+}
+
+export async function guestLoginUser(): Promise<AuthResponse> {
+  const res = await fetch('/api/auth/guest', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Failed to initialize guest session');
+  }
+  return json;
+}
+
+export async function fetchCurrentProfile(userId: string): Promise<UserProfile | null> {
+  try {
+    const res = await fetch('/api/auth/me', {
+      headers: { 'x-user-id': userId },
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json.user || null;
+  } catch (e) {
+    console.warn('Failed to verify profile:', e);
+    return null;
+  }
+}
 
 export async function analyzeItemAI(params: {
   linkUrl?: string;
@@ -128,9 +190,11 @@ export async function getSchoolOutfitsAI(params: {
   return res.json();
 }
 
-export async function fetchServerWardrobe(): Promise<WardrobeItem[] | null> {
+export async function fetchServerWardrobe(userId?: string): Promise<WardrobeItem[] | null> {
   try {
-    const res = await fetch('/api/wardrobe');
+    const res = await fetch(`/api/wardrobe${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`, {
+      headers: userId ? { 'x-user-id': userId } : {},
+    });
     if (!res.ok) return null;
     const data = await res.json();
     if (data.success && Array.isArray(data.items)) {
@@ -143,12 +207,15 @@ export async function fetchServerWardrobe(): Promise<WardrobeItem[] | null> {
   }
 }
 
-export async function saveServerWardrobe(items: WardrobeItem[]): Promise<boolean> {
+export async function saveServerWardrobe(items: WardrobeItem[], userId?: string): Promise<boolean> {
   try {
     const res = await fetch('/api/wardrobe', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items }),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(userId ? { 'x-user-id': userId } : {}),
+      },
+      body: JSON.stringify({ items, userId }),
     });
     return res.ok;
   } catch (e) {

@@ -218,7 +218,9 @@ export const WardrobeGridView: React.FC<WardrobeGridViewProps> = ({
                 Palette Vibe
               </p>
               <p className="text-sm font-bold text-[#2D2A26]">
-                Oat, Cream & Warm Neutral
+                {wardrobe.length > 0
+                  ? Array.from(new Set(wardrobe.flatMap((i) => i.colors))).slice(0, 3).join(', ') || 'Custom Palette'
+                  : 'Awaiting Pieces'}
               </p>
             </div>
           </div>
@@ -232,7 +234,9 @@ export const WardrobeGridView: React.FC<WardrobeGridViewProps> = ({
                 Versatility Score
               </p>
               <p className="text-sm font-bold text-[#2D2A26]">
-                96% Capsule Ready
+                {wardrobe.length > 0
+                  ? `${Math.min(100, Math.round((new Set(wardrobe.map((i) => i.category)).size / 5) * 100))}% Capsule Ready`
+                  : '0% (Add Pieces)'}
               </p>
             </div>
           </div>
@@ -243,10 +247,12 @@ export const WardrobeGridView: React.FC<WardrobeGridViewProps> = ({
             </div>
             <div>
               <p className="text-[11px] uppercase tracking-wider text-[#7A736B] font-semibold">
-                Fabric Focus
+                Categories
               </p>
               <p className="text-sm font-bold text-[#2D2A26]">
-                Linen, Silk & Cashmere
+                {wardrobe.length > 0
+                  ? `${new Set(wardrobe.map((i) => i.category)).size} / 5 Covered`
+                  : '0 Categories'}
               </p>
             </div>
           </div>

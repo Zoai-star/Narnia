@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { WardrobeItem, MannequinState, OutfitCombination, StylePersona } from './types';
-import { DEFAULT_WARDROBE } from './data/defaultWardrobe';
+import React, { useState, useEffect, useCallback } from 'react';
+import { WardrobeItem, MannequinState, OutfitCombination, StylePersona, UserProfile } from './types';
+import { LEGACY_DEFAULT_IDS } from './data/defaultWardrobe';
 import { getBrandLogoUrl } from './utils/brandLogos';
 import { Navbar, ActiveTab } from './components/Navbar';
 import { WardrobeGridView } from './components/WardrobeGridView';
@@ -16,12 +16,17 @@ import { SchoolStylistView } from './components/SchoolStylistView';
 import { UnusedAuditView } from './components/UnusedAuditView';
 import { UploadModal } from './components/UploadModal';
 import { StorageManagerModal } from './components/StorageManagerModal';
-import { fetchServerWardrobe, saveServerWardrobe } from './services/api';
+import { AuthScreen } from './components/AuthScreen';
+import { AccountProfileModal } from './components/AccountProfileModal';
+import { fetchServerWardrobe, saveServerWardrobe, fetchCurrentProfile } from './services/api';
 
-const DEFAULT_IDS = new Set(DEFAULT_WARDROBE.map((item) => item.id));
+// Helper to get user-specific storage key
+function getUserStorageKey(userId?: string): string {
+  return userId ? `narnia_wardrobe_user_${userId}_v1` : 'narnia_wardrobe_universal_backup_v1';
+}
 
-// Universal scanner to recover items across all historical keys and storage layers
-function scanAllStorageForItems(): WardrobeItem[] {
+// Scanner to recover user items from storage
+function loadUserStorageItems(userId: string): WardrobeItem[] {
   const allItems: WardrobeItem[] = [];
   const seenIds = new Set<string>();
 
@@ -37,6 +42,7 @@ function scanAllStorageForItems(): WardrobeItem[] {
             item.id &&
             item.name &&
             item.category &&
+            !LEGACY_DEFAULT_IDS.has(item.id) &&
             !seenIds.has(item.id)
           ) {
             seenIds.add(item.id);
@@ -45,67 +51,36 @@ function scanAllStorageForItems(): WardrobeItem[] {
         });
       }
     } catch (e) {
-      // Ignore parse errors from non-JSON entries
+      // Ignore parse errors
     }
   };
 
   try {
-    // 1. Scan EVERY key in localStorage
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key) {
-        checkPayload(localStorage.getItem(key));
-      }
-    }
-    // 2. Scan sessionStorage
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const key = sessionStorage.key(i);
-      if (key) {
-        checkPayload(sessionStorage.getItem(key));
-      }
-    }
-    // 3. Check window.name backup if available
-    if (window.name && (window.name.startsWith('{') || window.name.startsWith('['))) {
-      checkPayload(window.name);
-    }
+    const userKey = getUserStorageKey(userId);
+    checkPayload(localStorage.getItem(userKey));
+    checkPayload(sessionStorage.getItem(userKey));
   } catch (err) {
-    console.error('Error scanning browser storage:', err);
+    console.error('Error reading user storage:', err);
   }
 
   return allItems;
 }
 
 export default function App() {
-  const [wardrobe, setWardrobe] = useState<WardrobeItem[]>(() => {
+  // Authentication State
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => {
     try {
-      const scanned = scanAllStorageForItems();
-      if (scanned.length > 0) {
-        // Map of latest clean product-only images for default items
-        const defaultImageMap = new Map(DEFAULT_WARDROBE.map((i) => [i.id, i.imageUrl]));
-        const updatedScanned = scanned.map((item) => {
-          if (defaultImageMap.has(item.id)) {
-            return { ...item, imageUrl: defaultImageMap.get(item.id)! };
-          }
-          // If item image was the brunette man or contains edikted/brand without valid product image
-          if (
-            item.imageUrl?.includes('photo-1507679799987-c73779587ccf') ||
-            (item.name?.toLowerCase().includes('edikted') && item.imageUrl?.includes('unsplash.com'))
-          ) {
-            return {
-              ...item,
-              imageUrl: getBrandLogoUrl(item.sourceLink || item.name),
-            };
-          }
-          return item;
-        });
-        return updatedScanned;
+      const savedUserStr = localStorage.getItem('narnia_auth_user_v1');
+      if (savedUserStr) {
+        return JSON.parse(savedUserStr);
       }
     } catch (e) {
-      console.error('Failed to parse saved wardrobe:', e);
+      console.error('Failed to parse saved user:', e);
     }
-    return DEFAULT_WARDROBE;
+    return null;
   });
 
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('wardrobe');
   const [mannequin, setMannequin] = useState<MannequinState>({});
   const [currentOutfitInfo, setCurrentOutfitInfo] = useState<OutfitCombination | undefined>(
@@ -116,47 +91,112 @@ export default function App() {
   const [isStorageManagerOpen, setIsStorageManagerOpen] = useState(false);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
 
-  // Initial server sync to restore custom clothes even across browser clears/iframe resets
+  // Wardrobe state scoped to currentUser
+  const [wardrobe, setWardrobe] = useState<WardrobeItem[]>(() => {
+    if (!currentUser) return [];
+    try {
+      const saved = loadUserStorageItems(currentUser.id);
+      return saved.map((item) => {
+        if (
+          item.imageUrl?.includes('photo-1507679799987-c73779587ccf') ||
+          (item.name?.toLowerCase().includes('edikted') && item.imageUrl?.includes('unsplash.com'))
+        ) {
+          return {
+            ...item,
+            imageUrl: getBrandLogoUrl(item.sourceLink || item.name),
+          };
+        }
+        return item;
+      });
+    } catch (e) {
+      console.error('Failed to parse saved user wardrobe:', e);
+    }
+    return [];
+  });
+
+  // Verify and sync profile on boot if logged in
   useEffect(() => {
-    async function loadServerWardrobe() {
-      const serverItems = await fetchServerWardrobe();
-      if (serverItems && serverItems.length > 0) {
+    if (currentUser) {
+      fetchCurrentProfile(currentUser.id).then((verifiedProfile) => {
+        if (verifiedProfile) {
+          setCurrentUser(verifiedProfile);
+          localStorage.setItem('narnia_auth_user_v1', JSON.stringify(verifiedProfile));
+        }
+      });
+    }
+  }, []);
+
+  // Sync user's server vault whenever currentUser changes or mounts
+  useEffect(() => {
+    if (!currentUser) {
+      setWardrobe([]);
+      return;
+    }
+
+    async function loadUserServerWardrobe() {
+      if (!currentUser) return;
+      const serverItems = await fetchServerWardrobe(currentUser.id);
+      if (serverItems && Array.isArray(serverItems)) {
+        const userItemsOnly = serverItems.filter(
+          (item) => !LEGACY_DEFAULT_IDS.has(item.id)
+        );
         setWardrobe((currentLocal) => {
-          // Merge local and server items so nothing is lost
           const existingIds = new Set(currentLocal.map((i) => i.id));
-          const newFromServer = serverItems.filter((i) => !existingIds.has(i.id));
+          const newFromServer = userItemsOnly.filter((i) => !existingIds.has(i.id));
           if (newFromServer.length > 0) {
             return [...currentLocal, ...newFromServer];
           }
-          // If server has items and local is only defaults, prefer server items
-          const customServerOnly = serverItems.filter((i) => !DEFAULT_IDS.has(i.id));
-          const customLocalOnly = currentLocal.filter((i) => !DEFAULT_IDS.has(i.id));
-          if (customServerOnly.length > customLocalOnly.length) {
-            return serverItems;
+          if (userItemsOnly.length > 0 && currentLocal.length === 0) {
+            return userItemsOnly;
           }
           return currentLocal;
         });
       }
     }
-    loadServerWardrobe();
-  }, []);
 
-  // Multi-layer persistence to protect wardrobe against iframe/preview resets
+    loadUserServerWardrobe();
+  }, [currentUser?.id]);
+
+  // Persist wardrobe changes strictly for currentUser
   useEffect(() => {
+    if (!currentUser) return;
+
     try {
       const jsonStr = JSON.stringify(wardrobe);
-      localStorage.setItem('wardrobe_studio_items_user_v1', jsonStr);
-      localStorage.setItem('narnia_wardrobe_universal_backup_v1', jsonStr);
-      localStorage.setItem('wardrobe_backup_latest', jsonStr);
-      sessionStorage.setItem('wardrobe_studio_items_user_v1', jsonStr);
-      window.name = jsonStr;
-      
-      // Save to server disk as well!
-      saveServerWardrobe(wardrobe);
+      const userKey = getUserStorageKey(currentUser.id);
+      localStorage.setItem(userKey, jsonStr);
+      sessionStorage.setItem(userKey, jsonStr);
+
+      // Save to user-scoped server disk file
+      saveServerWardrobe(wardrobe, currentUser.id);
     } catch (e) {
-      console.error('Failed to save wardrobe to storage:', e);
+      console.error('Failed to save user wardrobe to storage:', e);
     }
-  }, [wardrobe]);
+  }, [wardrobe, currentUser]);
+
+  const handleAuthenticated = (user: UserProfile, token: string) => {
+    setCurrentUser(user);
+    localStorage.setItem('narnia_auth_user_v1', JSON.stringify(user));
+    localStorage.setItem('narnia_auth_token_v1', token);
+
+    // Load user's saved items or start with clear slate
+    const userItems = loadUserStorageItems(user.id);
+    setWardrobe(userItems);
+    setMannequin({});
+    setCurrentOutfitInfo(undefined);
+    setActiveTab('wardrobe');
+  };
+
+  const handleSignOut = useCallback(() => {
+    localStorage.removeItem('narnia_auth_user_v1');
+    localStorage.removeItem('narnia_auth_token_v1');
+    setCurrentUser(null);
+    setWardrobe([]);
+    setMannequin({});
+    setCurrentOutfitInfo(undefined);
+    setStylePersona(undefined);
+    setIsAccountModalOpen(false);
+  }, []);
 
   // Calculate unused count (items where lastWornDate is >= 90 days ago)
   const calculateUnusedCount = () => {
@@ -188,27 +228,28 @@ export default function App() {
 
   const handleRemoveDefaults = () => {
     setWardrobe((prev) => {
-      const customOnly = prev.filter((item) => !DEFAULT_IDS.has(item.id));
+      const customOnly = prev.filter((item) => !LEGACY_DEFAULT_IDS.has(item.id));
       const removedCount = prev.length - customOnly.length;
       setRecoveryMessage(
         removedCount > 0
-          ? `Removed ${removedCount} default sample items. Your closet now contains only your uploaded clothes!`
-          : `No default sample items found — your closet is already 100% your own!`
+          ? `Removed ${removedCount} sample items. Your closet now contains only your uploaded clothes!`
+          : `Your closet contains 100% your own items!`
       );
       return customOnly;
     });
   };
 
   const handleRecoverStorage = () => {
-    const allFound = scanAllStorageForItems();
+    if (!currentUser) return;
+    const allFound = loadUserStorageItems(currentUser.id);
     setWardrobe((prev) => {
       const existingIds = new Set(prev.map((i) => i.id));
       const newlyRecovered = allFound.filter((item) => !existingIds.has(item.id));
       const merged = [...prev, ...newlyRecovered];
       setRecoveryMessage(
         newlyRecovered.length > 0
-          ? `Recovered ${newlyRecovered.length} items from your browser storage history! Total closet count: ${merged.length}.`
-          : `Scanned all storage keys (${allFound.length} items found). Your closet is already up to date!`
+          ? `Recovered ${newlyRecovered.length} items from your vault! Total closet count: ${merged.length}.`
+          : `Scanned your vault (${allFound.length} items found). Your closet is already up to date!`
       );
       return merged;
     });
@@ -220,7 +261,7 @@ export default function App() {
       encodeURIComponent(JSON.stringify(wardrobe, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', 'my-wardrobe-backup.json');
+    downloadAnchor.setAttribute('download', `${currentUser?.username || 'my'}-wardrobe-backup.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -271,6 +312,11 @@ export default function App() {
     handleEquipOnMannequin(anchorItem);
   };
 
+  // IF USER IS NOT SIGNED IN: RENDER THE CLEAR SLATE AUTH SCREEN
+  if (!currentUser) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#2D2A26] flex flex-col font-sans selection:bg-[#EAE4D8] selection:text-[#2D2A26]">
       {/* Top Navbar */}
@@ -279,6 +325,9 @@ export default function App() {
         onSelectTab={setActiveTab}
         onOpenUpload={() => setIsUploadOpen(true)}
         onOpenStorageManager={() => setIsStorageManagerOpen(true)}
+        onOpenAccount={() => setIsAccountModalOpen(true)}
+        onSignOut={handleSignOut}
+        user={currentUser}
         unusedCount={unusedCount}
         totalItems={wardrobe.length}
       />
@@ -362,10 +411,21 @@ export default function App() {
         onRecoverStorage={handleRecoverStorage}
         onRemoveDefaults={handleRemoveDefaults}
         onForceSave={() => {
-          saveServerWardrobe(wardrobe);
+          if (currentUser) {
+            saveServerWardrobe(wardrobe, currentUser.id);
+          }
         }}
       />
+
+      {/* Account Profile Modal */}
+      {isAccountModalOpen && currentUser && (
+        <AccountProfileModal
+          user={currentUser}
+          totalItems={wardrobe.length}
+          onClose={() => setIsAccountModalOpen(false)}
+          onSignOut={handleSignOut}
+        />
+      )}
     </div>
   );
 }
-

@@ -11,42 +11,246 @@ const PORT = 3000;
 
 app.use(express.json({ limit: '20mb' }));
 
-// Wardrobe Server Persistence File
-const WARDROBE_FILE_PATH = path.join(process.cwd(), 'data', 'user_wardrobe.json');
+// Wardrobe Server Persistence File & User Vaults
+const DATA_DIR = path.join(process.cwd(), 'data');
+const USERS_FILE_PATH = path.join(DATA_DIR, 'users.json');
+const WARDROBES_DIR = path.join(DATA_DIR, 'wardrobes');
+const LEGACY_WARDROBE_FILE_PATH = path.join(DATA_DIR, 'user_wardrobe.json');
 
-function ensureDataDir() {
-  const dataDir = path.dirname(WARDROBE_FILE_PATH);
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+function ensureDataDirs() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(WARDROBES_DIR)) {
+    fs.mkdirSync(WARDROBES_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(USERS_FILE_PATH)) {
+    fs.writeFileSync(USERS_FILE_PATH, JSON.stringify([], null, 2), 'utf-8');
   }
 }
 
-// GET saved wardrobe from server disk
+interface ServerUser {
+  id: string;
+  name: string;
+  email: string;
+  username: string;
+  passwordHash: string;
+  avatarColor: string;
+  avatarIcon?: string;
+  bio?: string;
+  joinedAt: string;
+}
+
+function loadUsers(): ServerUser[] {
+  ensureDataDirs();
+  try {
+    if (fs.existsSync(USERS_FILE_PATH)) {
+      const data = fs.readFileSync(USERS_FILE_PATH, 'utf-8');
+      return JSON.parse(data);
+    }
+  } catch (e) {
+    console.error('Error reading users file:', e);
+  }
+  return [];
+}
+
+function saveUsers(users: ServerUser[]) {
+  ensureDataDirs();
+  fs.writeFileSync(USERS_FILE_PATH, JSON.stringify(users, null, 2), 'utf-8');
+}
+
+function sanitizeId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function getUserWardrobePath(userId?: string): string {
+  ensureDataDirs();
+  if (userId) {
+    return path.join(WARDROBES_DIR, `${sanitizeId(userId)}.json`);
+  }
+  return LEGACY_WARDROBE_FILE_PATH;
+}
+
+// -------------------------------------------------------------
+// AUTHENTICATION API ENDPOINTS
+// -------------------------------------------------------------
+
+// POST /api/auth/register
+app.post('/api/auth/register', (req: Request, res: Response) => {
+  try {
+    const { name, email, username, password, avatarColor, avatarIcon, bio } = req.body;
+    if (!name || !email || !password) {
+      return res.status(400).json({ error: 'Name, email, and password are required' });
+    }
+
+    const users = loadUsers();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanUsername = (username || name.split(' ')[0] || 'fashionista').trim().toLowerCase().replace(/\s+/g, '_');
+
+    const existingUser = users.find(
+      (u) => u.email.toLowerCase() === cleanEmail || u.username.toLowerCase() === cleanUsername
+    );
+    if (existingUser) {
+      return res.status(400).json({ error: 'An account with this email or username already exists' });
+    }
+
+    const newUser: ServerUser = {
+      id: `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      name: name.trim(),
+      email: cleanEmail,
+      username: cleanUsername,
+      passwordHash: password, // Simple auth token for lightweight private vaults
+      avatarColor: avatarColor || '#F5D061',
+      avatarIcon: avatarIcon || 'sparkles',
+      bio: bio || 'Fashion curator at Narnia Closet',
+      joinedAt: new Date().toISOString(),
+    };
+
+    users.push(newUser);
+    saveUsers(users);
+
+    // Initialize user's wardrobe file as clear empty slate
+    const userWardrobeFile = getUserWardrobePath(newUser.id);
+    fs.writeFileSync(userWardrobeFile, JSON.stringify([], null, 2), 'utf-8');
+
+    const { passwordHash, ...safeUser } = newUser;
+    return res.json({
+      success: true,
+      user: safeUser,
+      token: `token_${newUser.id}_${Date.now()}`,
+      message: 'Account created with a clear slate wardrobe!',
+    });
+  } catch (err: any) {
+    console.error('Error registering user:', err);
+    res.status(500).json({ error: 'Failed to create user account' });
+  }
+});
+
+// POST /api/auth/login
+app.post('/api/auth/login', (req: Request, res: Response) => {
+  try {
+    const { emailOrUsername, password } = req.body;
+    if (!emailOrUsername || !password) {
+      return res.status(400).json({ error: 'Email/Username and password are required' });
+    }
+
+    const users = loadUsers();
+    const query = emailOrUsername.trim().toLowerCase();
+
+    const user = users.find(
+      (u) =>
+        (u.email.toLowerCase() === query || u.username.toLowerCase() === query) &&
+        u.passwordHash === password
+    );
+
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid login credentials. Please check your username/email and password.' });
+    }
+
+    const { passwordHash, ...safeUser } = user;
+    return res.json({
+      success: true,
+      user: safeUser,
+      token: `token_${user.id}_${Date.now()}`,
+    });
+  } catch (err: any) {
+    console.error('Error logging in:', err);
+    res.status(500).json({ error: 'Failed to log in' });
+  }
+});
+
+// POST /api/auth/guest (Instant Clear Slate Guest Session)
+app.post('/api/auth/guest', (req: Request, res: Response) => {
+  try {
+    const guestUser: ServerUser = {
+      id: `guest_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      name: 'Guest Fashionista',
+      email: `guest_${Date.now()}@narnia.closet`,
+      username: `guest_${Math.random().toString(36).substring(2, 6)}`,
+      passwordHash: 'guest',
+      avatarColor: '#F59E0B',
+      avatarIcon: 'user',
+      bio: 'Temporary guest session (Clear slate)',
+      joinedAt: new Date().toISOString(),
+    };
+
+    const users = loadUsers();
+    users.push(guestUser);
+    saveUsers(users);
+
+    const userWardrobeFile = getUserWardrobePath(guestUser.id);
+    fs.writeFileSync(userWardrobeFile, JSON.stringify([], null, 2), 'utf-8');
+
+    const { passwordHash, ...safeUser } = guestUser;
+    return res.json({
+      success: true,
+      user: safeUser,
+      token: `token_${guestUser.id}_${Date.now()}`,
+    });
+  } catch (err: any) {
+    console.error('Error creating guest account:', err);
+    res.status(500).json({ error: 'Failed to start guest session' });
+  }
+});
+
+// GET /api/auth/me
+app.get('/api/auth/me', (req: Request, res: Response) => {
+  try {
+    const userId = (req.headers['x-user-id'] as string) || (req.query.userId as string);
+    if (!userId) {
+      return res.status(401).json({ error: 'Not authenticated' });
+    }
+
+    const users = loadUsers();
+    const user = users.find((u) => u.id === userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const { passwordHash, ...safeUser } = user;
+    return res.json({ success: true, user: safeUser });
+  } catch (err: any) {
+    console.error('Error fetching auth user:', err);
+    res.status(500).json({ error: 'Failed to authenticate' });
+  }
+});
+
+// -------------------------------------------------------------
+// USER-SCOPED WARDROBE API ENDPOINTS
+// -------------------------------------------------------------
+
+// GET saved wardrobe from server disk (User-scoped or fallback)
 app.get('/api/wardrobe', (req: Request, res: Response) => {
   try {
-    ensureDataDir();
-    if (fs.existsSync(WARDROBE_FILE_PATH)) {
-      const data = fs.readFileSync(WARDROBE_FILE_PATH, 'utf-8');
+    ensureDataDirs();
+    const userId = (req.headers['x-user-id'] as string) || (req.query.userId as string);
+    const targetFile = getUserWardrobePath(userId);
+
+    if (fs.existsSync(targetFile)) {
+      const data = fs.readFileSync(targetFile, 'utf-8');
       const items = JSON.parse(data);
       if (Array.isArray(items)) {
-        return res.json({ success: true, items, source: 'server_disk' });
+        return res.json({ success: true, items, source: 'server_disk', userId: userId || 'legacy' });
       }
     }
-    return res.json({ success: true, items: null, source: 'empty' });
+    return res.json({ success: true, items: [], source: 'empty_clear_slate', userId: userId || 'legacy' });
   } catch (err: any) {
     console.error('Error reading wardrobe file from server disk:', err);
     res.status(500).json({ error: 'Failed to read server wardrobe' });
   }
 });
 
-// POST / SAVE wardrobe to server disk
+// POST / SAVE wardrobe to server disk (User-scoped)
 app.post('/api/wardrobe', (req: Request, res: Response) => {
   try {
-    ensureDataDir();
+    ensureDataDirs();
+    const userId = (req.headers['x-user-id'] as string) || (req.body.userId as string);
     const { items } = req.body;
+    const targetFile = getUserWardrobePath(userId);
+
     if (Array.isArray(items)) {
-      fs.writeFileSync(WARDROBE_FILE_PATH, JSON.stringify(items, null, 2), 'utf-8');
-      return res.json({ success: true, count: items.length });
+      fs.writeFileSync(targetFile, JSON.stringify(items, null, 2), 'utf-8');
+      return res.json({ success: true, count: items.length, userId: userId || 'legacy' });
     }
     res.status(400).json({ error: 'Invalid items array' });
   } catch (err: any) {
